@@ -1,276 +1,147 @@
-# Account Payable Reconciliation Dashboard
+# Accounts Payable Reconciliation Dashboard
 
-**End-to-end AP intelligence system — Python · PostgreSQL · Power BI · DAX**
+**Where is the money going?** An end-to-end analytics project that audits 80,000 purchase orders and $190bn of supplier invoices, flags the ones that don't add up, and presents the findings in a six-page Power BI dashboard.
 
-[![Power BI](https://img.shields.io/badge/Power%20BI-F2C811?style=flat&logo=powerbi&logoColor=black)](https://powerbi.microsoft.com)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org)
-[![Python](https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+`Python` → `PostgreSQL` → `Power BI`
 
 ---
 
-## The Problem
+## The idea in plain English
 
-Accounts Payable teams in large organisations process thousands of invoices monthly — against purchase orders, goods receipts, supplier agreements, and exchange rates. Without a reconciliation layer, errors compound silently: duplicate payments go unnoticed, supplier risk is invisible until it's too late, and ageing invoices turn into write-offs.
+A company should only pay a supplier's bill when three documents agree. This is called a **3-way match**:
 
-This project builds that reconciliation layer from the ground up.
+1. **Purchase Order (PO):** what the company agreed to buy, and at what price
+2. **Goods Receipt (GRN):** what actually arrived
+3. **Supplier Invoice:** what the supplier is asking to be paid
 
----
+When they don't agree, money leaks. This project checks every invoice for six kinds of mismatch:
 
-## Dashboard Preview
-
-| Executive Summary | Exception Analysis |
+| Exception | What it means |
 |---|---|
-| ![Executive Summary](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Executive%20summary.png) | ![Exception Analysis](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Exception%20Analysis.png) |
+| 3-Way Match Failure | Billed for more than was delivered |
+| Duplicate Invoice | The same bill submitted twice |
+| Overbilling | Charged above the agreed amount |
+| Missing PO | No approved order behind the bill |
+| Currency Mismatch | Invoice currency differs from the order |
+| Supplier Mismatch | Bill from a different supplier than the order |
 
-| Supplier Risk | Three-Way Match |
+## Headline results
+
+All figures come from the synthetic dataset in this repository, with all filters cleared.
+
+| Metric | Value |
 |---|---|
-| ![Supplier Risk](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Supplier%20Risk.png) | ![Three-Way Match](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Three-Way%20Matching.png) |
+| Purchase orders reviewed | 80,000 |
+| Invoices reviewed | 77,547 |
+| Total invoiced | $190.65bn |
+| Total paid | $138.80bn (72.8% coverage) |
+| Outstanding liability | $51.85bn |
+| Invoices with at least one exception | 9,933 (12.81%) |
+| Exception flags raised (an invoice can carry several) | 14,956 |
+| Duplicate payments detected | 340 |
+| POs matched cleanly at the 3-way level | 88.1% |
+| 3-way match failure rate | 4.1% (3,282 POs) |
+| Open invoices older than 90 days | 97.0% |
+| Sanctioned high-risk suppliers | 48 |
 
-| Invoice Ageing | Invoice Detail (Drill-Through) |
-|---|---|
-| ![Invoice Ageing](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Invoice%20Aging.png) | ![Invoice Detail](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Invoice%20Details.png) |
+> The data is **synthetic** (generated with Python and Faker). No real company or supplier information is used.
 
----
+## Dashboard preview
 
-## What Was Built
+### Executive Summary
+![Executive Summary](images/01_executive_summary.png)
 
-A fully automated data pipeline feeds a PostgreSQL analytical database, which powers a six-page Power BI report covering **$193.5 billion in invoiced value** across 802 suppliers.
+### Supplier Risk
+![Supplier Risk](images/03_supplier_risk.png)
 
-| # | Page | What it answers |
-|---|---|---|
-| 1 | **Executive Summary** | What is the total AP exposure? Where does the payment gap sit? |
-| 2 | **Exception Analysis** | What went wrong, how much is at risk, and which exception type dominates? |
-| 3 | **Supplier Risk** | Which suppliers carry the highest exception rate, adjusted for volume? |
-| 4 | **Three-Way Match** | Where do PO, GRN, and invoice fail to align — and by how much? |
-| 5 | **Invoice Ageing** | What is the outstanding liability profile across ageing buckets? |
-| 6 | **Drill-Through** | What is the full story behind a single invoice — PO, GRN, payments, exceptions? |
+### Three-Way Matching
+![Three-Way Matching](images/04_three_way_matching.png)
 
----
+### Invoice Ageing
+![Invoice Ageing](images/05_invoice_ageing.png)
 
-## Key Findings (from the dataset)
+### Invoice Detail
+![Invoice Detail](images/06_invoice_detail.png)
 
-```
-Total Invoice Value       $193.5 bn
-Total Payments Made       $140.3 bn
-Outstanding Liability      $50.9 bn    ← 26.3% of invoiced value unpaid
-Payment Coverage            72.5%
+The report also has an **Exception Analysis** page (exception value by type, count distribution, monthly trend and duplicate payments).
 
-Exceptions Flagged          9,933
-Value at Risk              $39.7 bn
-Exception Rate               5.1%
-
-Suppliers Scored              802
-High-Risk Suppliers            48      ← 6% of supplier base, disproportionate risk
-Duplicate Payments Found       340     ← recoverable overpayments
-
-Three-Way Match Rate         88.1%
-Match Failures              3,282
-POs with No GRN Received    6,000+
-
-Open Invoices              21,000+
-Oldest Outstanding         180+ days
-```
-
----
-
-## Architecture
+## How it works
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     Python Pipeline                      │
-│   Synthetic AP dataset → cleaning → PostgreSQL loader   │
-└────────────────────────┬────────────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│                    PostgreSQL Database                   │
-│                                                          │
-│  Raw tables (facts + dimensions)                         │
-│  ├── reconciliation_results  ← central fact              │
-│  ├── purchase_orders, payments, goods_receipts           │
-│  ├── exceptions_report, duplicate_invoices/payments      │
-│  ├── suppliers, exchange_rates                           │
-│  └── Dim_Date                                            │
-│                                                          │
-│  Reporting views (pre-aggregated for Power BI)           │
-│  ├── vw_ap_aging_open         → Invoice Ageing           │
-│  ├── vw_supplier_risk_ranked  → Supplier Risk            │
-│  ├── vw_three_way_match       → Three-Way Match          │
-│  ├── vw_duplicate_invoices    → Exception Analysis       │
-│  ├── vw_duplicate_payments    → Exception Analysis       │
-│  └── vw_po_invoice_match      → Drill-Through            │
-└────────────────────────┬────────────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│                  Power BI Desktop                        │
-│                                                          │
-│  Data model: star schema                                 │
-│  ├── Dim_Date + suppliers as dimensions (1-side)         │
-│  ├── reconciliation_results as central fact              │
-│  ├── Supporting facts connected by FK                    │
-│  └── Reporting views in bottom lane                      │
-│                                                          │
-│  Measures: core_dax table (all KPIs in DAX)             │
-│  Report: 6 pages, cross-filtered, with drill-through     │
-└─────────────────────────────────────────────────────────┘
+01_generate_data.py   →  data/*.csv                 synthetic POs, receipts, invoices, payments
+02_reconcile.py       →  outputs/*.csv              3-way match, exception flags, duplicates
+03_load_postgres.py   →  PostgreSQL schema "ap"     bulk load with COPY
+04_optional_sql_views →  SQL views                  ad-hoc querying outside Power BI
+Power BI              →  six-page dashboard         star schema, DAX measures
 ```
 
----
+Run it at the full 80K-PO scale in well under a minute: generation ~4s, reconciliation ~3s, Postgres load ~15s.
 
-## Data Model
+## Getting started
 
-The Power BI model follows a **star schema** with `reconciliation_results` as the central fact table. Every dashboard page filters through this hub; the reporting views sit in a dedicated bottom lane with no cross-relationships.
-
-![Data Model](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/blob/main/Data%20Model.png)
-
-**Relationship pattern:**
-```
-Dim_Date ──────────────────────────────────── 1:M ──► reconciliation_results
-suppliers ─────────────────────────────────── 1:M ──► reconciliation_results
-purchase_orders ────────────────────────────── 1:M ──► reconciliation_results
-reconciliation_results ─────────────────────── 1:M ──► payments
-reconciliation_results ─────────────────────── 1:M ──► exceptions_report
-reconciliation_results ─────────────────────── 1:1 ──► vw_ap_aging_open
-suppliers ──────────────────────────────────── 1:1 ──► vw_supplier_risk_ranked
-purchase_orders ────────────────────────────── 1:M ──► goods_receipts
-purchase_orders ────────────────────────────── 1:M ──► vw_three_way_match
-```
-
----
-
-## Supplier Risk Scoring
-
-High-risk suppliers are identified using a **shrinkage estimator** — a Bayesian-inspired adjustment that prevents low-volume suppliers from appearing artificially risky based on small sample sizes.
-
-```
-Adjusted Exception Rate =
-    (exception_count + α) / (total_invoices + β)
-
-    where:  α  =  global mean exception rate × β
-            β  =  confidence weight (tuned to dataset)
-```
-
-Suppliers below a minimum invoice threshold are flagged `sufficient_volume = False` and excluded from the high-risk ranking. This ensures the risk leaderboard reflects sustained behaviour, not noise.
-
-In this dataset: **Gallegos-Nash** leads with a 39.4% adjusted exception rate across sufficient invoice volume.
-
----
-
-## Exception Types Tracked
-
-| Exception Type | Description |
-|---|---|
-| 3-Way Match Failure | Invoice, PO, and GRN do not reconcile |
-| Duplicate Invoice | Same vendor invoice number submitted more than once |
-| Overbilling | Invoice amount exceeds agreed PO value |
-| Missing PO | Invoice raised with no corresponding purchase order |
-| Currency Mismatch | Invoice currency differs from PO currency |
-| Supplier Mismatch | Invoice supplier does not match PO supplier |
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Data generation | Python (Faker, Pandas, NumPy) |
-| Data storage | PostgreSQL 15 |
-| Analytical views | SQL (6 views, pre-aggregated) |
-| Data model | Power BI Desktop — star schema |
-| Calculations | DAX — all KPIs computed in `core_dax` measures table |
-| Visualisation | Power BI Desktop — 6-page interactive report |
-
----
-
-## Getting Started
-
-**To explore the dashboard:**
-
-1. Browse the [dashboard screenshots](#dashboard-preview) above for a full page-by-page walkthrough.
-2. The `.pbix` file and full pipeline code (`pipeline/`, `sql/`) are being prepared for upload.
-3. Connect via [LinkedIn](https://www.linkedin.com/in/yusuf-adetona/) to request early access or discuss the project.
-
-**To reproduce the pipeline** (once code files are published):
-
-**Prerequisites:** Python 3.9+, PostgreSQL 14+, Power BI Desktop (free)
+**Requirements:** Python 3, PostgreSQL (developed and tested on PostgreSQL 16), and Power BI Desktop to open the report.
 
 ```bash
-# 1. Clone the repo
 git clone https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard.git
 cd Account-Payable-Reconciliation-Dashboard
-
-# 2. Install Python dependencies
 pip install -r requirements.txt
 
-# 3. Create the database schema
-psql -U postgres -c "CREATE DATABASE ap_reconciliation;"
-psql -U postgres -d ap_reconciliation -f sql/01_create_tables.sql
-psql -U postgres -d ap_reconciliation -f sql/02_create_views.sql
+# 1. Create the schema (once)
+psql -h localhost -U postgres -d ap_reconciliation -f sql/00_schema.sql
 
-# 4. Generate and load the dataset
-python pipeline/generate_data.py    # creates synthetic AP dataset
-python pipeline/load_data.py        # loads into PostgreSQL
+# 2. Generate synthetic source data -> ./data
+python python/01_generate_data.py
 
-# 5. Open Power BI
-#    File → Open → AP Reconciliation Dashboard.pbix
-#    Home → Transform Data → Data source settings → update connection string
-#    Home → Refresh
+# 3. Run the reconciliation logic -> ./outputs
+python python/02_reconcile.py
+
+# 4. Load everything into PostgreSQL (credentials come from environment variables)
+export PGHOST=localhost PGPORT=5432 PGDATABASE=ap_reconciliation PGUSER=postgres PGPASSWORD=<your-password>
+python python/03_load_postgres.py
+
+# 5. (Optional) create the SQL views
+psql -h localhost -U postgres -d ap_reconciliation -f sql/04_optional_sql_views.sql
 ```
 
----
+Credentials are never stored in the code. See `.env.example` for the variables used.
 
-## Repository Structure
+### Connecting Power BI
+
+*Get Data → PostgreSQL database →* enter your server and database, schema `ap`. Use **Import** mode: at this row count it is far more responsive than DirectQuery. The DAX measures and page-by-page build notes are in [`docs/`](docs).
+
+## Data model
+
+![Data model](images/data_model.png)
+
+Star schema: dimension tables for suppliers, employees, cost centres and exchange rates; fact tables for purchase orders, goods receipts, invoices and payments; plus reconciliation results and an exception report.
+
+## Design decisions worth noting
+
+- **Invoices are billed against what was received, not the PO.** That is how real partial-delivery billing works, so a simple invoice-vs-PO check shows a variance on most invoices by design (see [`docs/explanatory_notes.txt`](docs/explanatory_notes.txt)). The 4.1% 3-way failure rate is the real risk signal.
+- **One root cause per invoice.** Missing-PO invoices are excluded from the currency and supplier checks, so they are not double-counted.
+- **Duplicate payments are deliberately injected** (about 0.3% of paid invoices) so the detection logic has something real to find.
+- **Dates are anchored to the generation date**, so invoice ageing stays realistic whenever the data is regenerated.
+- **Supplier risk uses a minimum-volume rule** (20+ invoices) so small-sample noise does not dominate the ranking.
+- **Bulk loading uses `COPY`**, not row-by-row inserts.
+
+## Repository structure
 
 ```
-Account-Payable-Reconciliation-Dashboard/
-│
-├── Executive summary.png           # P1 — Executive Summary dashboard
-├── Exception Analysis.png          # P2 — Exception Analysis dashboard
-├── Supplier Risk.png               # P3 — Supplier Risk dashboard
-├── Three-Way Matching.png          # P4 — Three-Way Match dashboard
-├── Invoice Aging.png               # P5 — Invoice Ageing dashboard
-├── Invoice Details.png             # P6 — Drill-Through (Invoice Detail)
-├── Data Model.png                  # Power BI star schema — model view
-└── README.md
+├── python/          generator, reconciliation engine, loader (+ legacy/ v1 script)
+├── sql/             schema and views (+ legacy/ v1 tables)
+├── docs/            DAX measures, page-build guide, explanatory notes
+├── images/          dashboard screenshots and data model
+├── requirements.txt
+├── .env.example
+└── LICENSE
 ```
 
-> **Coming soon:** `pipeline/generate_data.py`, `pipeline/load_data.py`, `sql/01_create_tables.sql`, `sql/02_create_views.sql`, `AP Reconciliation Dashboard.pbix`, and `requirements.txt`. Connect via [LinkedIn](https://www.linkedin.com/in/yusuf-adetona/) to be notified on publish.
+The Power BI file (`.pbix`) is attached to the repository's **Releases** page because of its size.
 
----
+## About
 
----
-
-## Design System
-
-The report uses a deliberate dark colour palette:
-
-| Role | Hex | Usage |
-|---|---|---|
-| Background | `#0B1C33` | Page and card background |
-| Primary accent | `#5DCAA5` | Positive KPIs, teal highlights |
-| Alert | `#E2574C` | Exception flags, risk indicators |
-| Warning | `#E0A227` | Amber metrics, ageing bands |
-| Informational | `#378ADD` | Trend lines, filter highlights |
-| Muted | `#8FA3BF` | Secondary labels, axis text |
-
----
-
-## About the Author
-
-**Adetona Yusuf (Yusto)**
-Senior Accountant / Business Intelligence Analyst
-
-- CA — Institute of Chartered Accountants of Nigeria (ICAN)
-- Microsoft Certified: Power BI Data Analyst Associate (PL-300, 2023 · renewed annually)
-- 10+ years across financial reporting, treasury management, and data engineering
-- Lagos, Nigeria
-
-[LinkedIn →](https://www.linkedin.com/in/adetona-yusuf) · [GitHub →](https://github.com/adetonayusuf)
-
----
+Built by **Adetona Yusuf**, Chartered Accountant (ICAN) and Microsoft Certified Power BI Data Analyst, with experience across financial reporting, treasury, business intelligence and data engineering.
 
 ## Licence
 
-MIT — free to use, adapt, and build on with attribution.
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,210 @@
+# Power BI 6-Page Build Guide — Accounts Payable Reconciliation
+
+Every number quoted below was pulled from a live Postgres instance loaded
+with this project's corrected pipeline (491,062 rows total). Use these as
+a sanity check: if your built dashboard shows materially different numbers
+for the same metric, something in your relationships or DAX filter context
+is off — check that before assuming the data changed.
+
+---
+
+## Page 1 — Executive Summary
+
+**KPI card row (top):**
+| Card | Measure | Verified value |
+|---|---|---|
+| Total Invoice Value | `[Total Invoice Value ($bn)]` | $190.7bn |
+| Total Payment Value | `[Total Payment Value ($bn)]` | $138.8bn |
+| Outstanding Liability | `[Outstanding Liability ($bn)]` | $51.9bn |
+| Payment Coverage % | `[Payment Coverage %]` | 72.8% |
+| Exception Rate % | `[Exception Rate %]` | **12.8%** |
+
+Bind `[KPI: Exception Rate Color]` to the Exception Rate card's
+conditional formatting (font or background color). This is the direct fix
+for the original screenshot's bug: a 99.99% exception rate showing green.
+At the corrected 12.8%, the card should render amber-to-green depending on
+your threshold — but the logic itself (high = bad = red) now points the
+right direction regardless of the number.
+
+**Combo chart (invoiced vs paid vs outstanding by month):**
+Line and clustered column chart. Axis: `Dim_Date[year_month]` (or
+`reconciliation_results[invoice_date]` by month). Columns: `[Total Invoice
+Value]` and `[Total Payment Value]`. Line: `[Outstanding Liability]`. This
+replaces three separate monthly bar charts with one visual that shows the
+actual relationship (the gap between the two columns IS the outstanding
+liability line) — don't ship three side-by-side bar charts the way the
+original screenshot did.
+
+**PO status donut:** `purchase_orders[status]` — verified mix: Closed
+59,929 / Open 16,098 / Cancelled 3,973.
+
+**Slicers across the top:** `Dim_Date[year_month]`, `suppliers[country]`,
+`purchase_orders[status]`.
+
+---
+
+## Page 2 — Exception Analysis
+
+**KPI strip:** `[Distinct Exception Invoices]` (9,933), `[Exception
+Value ($M)]`, `[Multi-Exception Invoices]`, `[Duplicate Payment Count]`
+(verified: 340).
+
+**Bar chart — exception value by type**, sorted descending:
+| Exception type | Count | Value |
+|---|---|---|
+| 3-Way Match Failure | 4,762 | $13.0bn |
+| Duplicate Invoice | 3,040 | $7.4bn |
+| Overbilling | 2,119 | $6.8bn |
+| Missing PO | 2,320 | $5.7bn |
+| Currency Mismatch | 1,555 | $3.9bn |
+| Supplier Mismatch | 1,160 | $2.9bn |
+
+Axis: `exceptions_report[exception_type]`. Value: `[Exception Value]`.
+Sort by value descending, not alphabetically — this is the single most
+important chart on the page and alphabetical sort buries the largest
+problem in the middle of the list.
+
+**Trend line — exceptions over time:** `exceptions_report[invoice_date]`
+by month on the X axis, `[Exceptions by Type Count]` on Y, legend split by
+`exception_type`. Lets an exec see whether a specific exception type is
+getting worse or better, not just its current total.
+
+**Table — duplicate payments detail:** pull directly from
+`duplicate_payments`: payment_id, invoice_id, supplier_id, payment_amount,
+payment_date. This is a real, actionable list now (it wasn't in v1).
+
+---
+
+## Page 3 — Supplier Risk
+
+**This is the page where the "minimum volume" fix matters most.** Two
+visuals, not one:
+
+**Visual A — "Suppliers requiring review" (the headline ranking):**
+Bar chart, sorted descending by `[Risk Score (Shrinkage)]`, **filtered to
+`[Sufficient Volume Flag] = 1`**. Columns: supplier_name, total invoices,
+exception count, risk score. Verified top-of-list result: suppliers in the
+38–45% range, all with 20+ invoices — not the false 100% readings a raw,
+unfiltered exception rate would produce.
+
+**Visual B — "Limited transaction history" (separate, smaller table):**
+Suppliers with `[Sufficient Volume Flag] = 0`, shown separately so the
+data isn't hidden, just clearly labeled as statistically thin rather than
+ranked alongside suppliers with real volume behind their number.
+
+**Card row:** `[Sanctioned/High-Risk Supplier Count]`,
+`[Total Variance by Supplier]` (sum across all), supplier count by
+`suppliers[country]`.
+
+**Map or bar — spend by country:** `suppliers[country]` vs
+`[Total Invoice Value]`. Verified: spend is fairly evenly spread across
+USA, South Africa, Germany, Canada, Nigeria, China, UK, India (all in the
+$21.9bn–$24.8bn range) — there's no single dominant country in this
+dataset, so don't force a "top market" narrative that isn't there.
+
+---
+
+## Page 4 — Three-Way Matching
+
+**Important labeling note:** make sure this page is actually titled
+"Three-Way Matching" and the KPIs on it are PO-level (`three_way_match`
+table), not invoice-level 2-way variance numbers. Mixing the two without
+labeling will look like the page doesn't understand the difference between
+2-way and 3-way match — which is the exact credibility gap flagged earlier
+in this build.
+
+**KPI cards:** `[Total POs]`, `[POs Match Rate %]`, `[POs Failed 3-Way
+Match]`, `[POs Not Yet Invoiced]`.
+
+**Funnel or stacked bar — match outcome breakdown:**
+`three_way_match[three_way_match_status]` — verified distribution:
+Matched 70,465 / Not Yet Invoiced 6,253 / 3-Way Match Failure 3,282 (out of
+80,000 total POs). This should read roughly 88% / 8% / 4% — if your build
+shows anything close to 99% failure, the relationship between
+`three_way_match` and the rest of the model is duplicating rows somewhere
+(check for a fan-out join).
+
+**Scatter or table — variance detail for failed matches:** filter
+`three_way_match` to `three_way_match_status = "3-Way Match Failure"`,
+show po_id, total_invoiced_amount, total_received_amount,
+invoice_vs_grn_variance_pct, sorted by variance descending.
+
+**Optional contrast callout:** a small card showing "PO-vs-invoice amount
+variance is expected and common (partial deliveries) — see 3-way match
+status for the real signal," directly addressing the framing note in the
+DAX file. This single sentence on the page is what separates "built a
+dashboard" from "understands what 3-way matching is for."
+
+---
+
+## Page 5 — Invoice Ageing
+
+**KPI cards:** `[Open Invoice Value]`, `[% Outstanding Over 90 Days]`,
+`[Avg Days Outstanding]`.
+
+**Bar chart — aging buckets**, in bucket order (0-30, 31-60, 61-90,
+91-120, 120+), NOT alphabetical (alphabetical would put "120+" before
+"31-60", which misorders the story):
+| Bucket | Invoices | Value |
+|---|---|---|
+| 0-30 | 169 | $0.42bn |
+| 31-60 | 628 | $1.50bn |
+| 61-90 | 1,034 | $2.52bn |
+| 91-120 | 1,157 | $2.83bn |
+| 120+ | 17,601 | $43.6bn |
+
+To force the correct sort order in Power BI: create a small bridge table
+(`Aging Bucket Order`: bucket name + numeric sort key 1-5), relate it to
+the aging field, and set "Sort by column" on the bucket field to that
+numeric key.
+
+**Table — top overdue invoices:** filter to `aging_bucket = "120+"`,
+sorted by `invoice_amount` descending, columns: invoice_id, supplier_name,
+invoice_amount, days_outstanding. This is the list a treasury team would
+actually act on.
+
+**Note on the 120+ concentration:** with this dataset's PO date window
+(~18 months back from generation date), it's expected that a large share
+of genuinely-still-open invoices skew toward the older end — POs from a
+year ago that still haven't been paid are more likely to be problem cases
+than recently-issued ones that simply haven't hit their payment terms yet.
+If you want a flatter distribution for presentation purposes, shorten the
+generator's `PO_DATE_START` window in `01_generate_data.py`.
+
+---
+
+## Page 6 — Drill-Through: Invoice Details
+
+**Build once, works for every invoice** (right-click any invoice_id
+anywhere in the report → Drill through → Invoice Details).
+
+**Layout:**
+- Header: invoice_id, vendor_invoice_no, supplier_name (via relationship)
+- Status row: `[Invoice Has Payment]`, `invoice_status`, `[Days Since
+  Invoice]`
+- Exception summary card: `[Invoice Exception List]` — shows every
+  exception type this specific invoice triggered, comma-separated
+- PO detail table: po_id, po_amount, po_status, buyer (via employees),
+  cost_center
+- GRN detail table: grn_id(s), received_amount, receipt_date — join
+  through `goods_receipts[po_id]`
+- Payment detail table: payment_id, payment_date, payment_amount,
+  payment_method (if paid)
+
+**Setup:** drag `reconciliation_results[invoice_id]` into the Drill
+through filter well in the Visualizations pane for this page. Keep the
+auto-generated back button. Turn OFF "keep all filters when drilling
+through" so this page always shows full invoice history regardless of
+whatever date/supplier slicer was active on the page you drilled in from.
+
+---
+
+## Final cross-check before calling this done
+
+Pull up Page 1's Exception Rate card and Page 2's Distinct Exception
+Invoices side by side: 12.81% of 77,547 should equal almost exactly 9,933.
+If those two numbers don't agree once both pages are built, you have a
+relationship or filter-context bug somewhere between the two pages — fix
+that before treating the dashboard as finished, the same way the 99.99%
+reading in the original screenshot was a sign to go check the underlying
+logic rather than just reformatting the card.

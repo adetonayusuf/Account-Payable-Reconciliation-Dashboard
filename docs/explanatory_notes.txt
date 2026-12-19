@@ -1,0 +1,64 @@
+# Page 4 Explanatory Copy — Three-Way Matching
+
+Use this to pre-empt the most likely reviewer question on this page: "why
+does almost every invoice show a variance against its PO?" Without this
+context, that looks like a bug. With it, it's a demonstration that you
+understand *why* 3-way matching exists in the first place — which is a
+better signal in a portfolio piece than a page with no variance at all.
+
+---
+
+## Card / callout text (place near the top of Page 4, small font, muted color)
+
+> **Why PO-vs-invoice amounts rarely match exactly — and why that's normal.**
+> Invoices in this model are billed against what was actually *delivered*
+> (per the goods receipt), not the original PO amount — the same way real
+> procurement works when an order ships in partial quantities. As a result,
+> a simple two-way check (invoice vs. PO) shows a variance on the large
+> majority of invoices by design: 90.9% of invoices differ from their PO
+> amount, but the average gap is only 3.8% — consistent with ordinary
+> partial-delivery billing, not a control failure.
+>
+> **Three-way matching is the check that actually matters**: it compares
+> what was *billed* against what was *received* (not what was originally
+> ordered). On that basis, 88.1% of purchase orders match cleanly, and the
+> 4,762 that don't (4,762 ÷ 80,000 = 6.0% of all POs) are the genuine
+> exceptions this page exists to surface.
+
+---
+
+## Tooltip copy (bind to a Power BI tooltip page or info icon on the 2-way variance KPI, if you choose to show one for contrast)
+
+> **PO Amount Variance (expected)**
+> This reflects invoice amount vs. original PO amount — not a 3-way match
+> result. Variance here is normal and expected when delivery is partial,
+> which is the majority case in this dataset. Average variance: 3.8%. This
+> KPI is shown for contrast only; refer to the Three-Way Match Status chart
+> for the metric that indicates a genuine reconciliation problem.
+
+---
+
+## Distinguishing genuine overbilling from normal variance (optional second callout)
+
+If you want the page to go one step further and show you can tell the
+difference between "expected noise" and "an actual problem hiding inside
+that noise," add a second small stat:
+
+> Within the broader PO-vs-invoice variance, **2,043 invoices (2.6%) show
+> overbilling specifically** — invoiced more than 10% above the PO amount,
+> averaging a 26.7% gap. Unlike ordinary partial-delivery variance, this is
+> not explained by delivery timing and warrants direct review.
+
+This draws a clear line: routine variance (3.8% average, expected) vs.
+overbilling (26.7% average, not expected) — using your own verified
+numbers rather than a vague "some invoices look off" statement.
+
+---
+
+## Suggested placement
+
+Put the first callout box directly under the page title, above the KPI
+cards — it should be the first thing a reviewer reads on this page, not
+something they find after already wondering why the numbers look strange.
+Keep it visually de-emphasized (smaller font, muted gray) so it reads as
+documentation rather than competing with the actual KPIs for attention.
