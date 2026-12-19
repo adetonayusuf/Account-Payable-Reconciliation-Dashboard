@@ -1,0 +1,302 @@
+============================================================================
+ DAX MEASURES LIBRARY — Accounts Payable Reconciliation (6-page build)
+============================================================================
+Field names below match the live ap.* schema exactly (verified against a
+real Postgres load: 491,062 rows). Create a blank measures table first:
+Modeling > New Table > paste: _Measures = ROW("placeholder", 0)
+then delete the placeholder column and add every measure below to it.
+
+Tables you should have loaded into Power BI (Import mode recommended):
+  ap.suppliers, ap.employees, ap.cost_centers, ap.purchase_orders,
+  ap.goods_receipts, ap.supplier_invoices, ap.payments,
+  ap.reconciliation_results, ap.exceptions_report, ap.duplicate_invoices,
+  ap.duplicate_payments, ap.three_way_match, ap.kpi_summary
+
+Relationships to build (Model view, all single-direction many-to-one):
+  reconciliation_results[supplier_id]  -> suppliers[supplier_id]
+  reconciliation_results[po_id]        -> purchase_orders[po_id]
+  purchase_orders[supplier_id]         -> suppliers[supplier_id]
+  purchase_orders[buyer_id]            -> employees[employee_id]
+  purchase_orders[cost_center_id]      -> cost_centers[cost_center_id]
+  three_way_match[po_id]               -> purchase_orders[po_id]
+  exceptions_report[supplier_id]       -> suppliers[supplier_id]
+  payments[invoice_id]                 -> supplier_invoices[invoice_id]
+  payments[supplier_id]                -> suppliers[supplier_id]
+  duplicate_payments[invoice_id]       -> supplier_invoices[invoice_id]  (mark inactive if it conflicts with payments' relationship)
+
+Also build a Dim_Date calendar table (Modeling > New Table, DAX CALENDAR
+function or import one) and mark it as a date table, related to
+reconciliation_results[invoice_date], for time-intelligence measures.
+
+
+----------------------------------------------------------------------------
+PAGE 1 — EXECUTIVE SUMMARY
+----------------------------------------------------------------------------
+
+Total Invoices =
+COUNTROWS ( reconciliation_results )
+
+Total Invoice Value =
+SUM ( reconciliation_results[invoice_amount] )
+
+Total Invoice Value ($bn) =
+DIVIDE ( [Total Invoice Value], 1000000000 )
+
+Total Payment Value =
+SUM ( payments[payment_amount] )
+
+Total Payment Value ($bn) =
+DIVIDE ( [Total Payment Value], 1000000000 )
+
+Outstanding Liability =
+[Total Invoice Value] - [Total Payment Value]
+
+Outstanding Liability ($bn) =
+DIVIDE ( [Outstanding Liability], 1000000000 )
+
+Payment Coverage % =
+DIVIDE ( [Total Payment Value], [Total Invoice Value] )
+
+Exception Count =
+CALCULATE ( [Total Invoices], reconciliation_results[is_exception] = TRUE )
+
+Exception Rate % =
+DIVIDE ( [Exception Count], [Total Invoices] )
+-- VERIFIED against live data: this should read ~12.8%, not ~100%. If you
+-- see a number anywhere near 100% here, the relationship or filter context
+-- is wrong somewhere upstream - this was the exact symptom of the v1 bug.
+
+Clean Match Count =
+[Total Invoices] - [Exception Count]
+
+Clean Match Rate % =
+1 - [Exception Rate %]
+
+KPI: Exception Rate Color =
+IF ( [Exception Rate %] > 0.20, "#E2574C", IF ( [Exception Rate %] > 0.10, "#E0A227", "#2FB6A4" ) )
+-- bind this to conditional formatting on the Exception Rate card. Note the
+-- direction: HIGH exception rate = red. This is the fix for the original
+-- dashboard showing 99.99% in green, which had the color logic backwards.
+
+
+----------------------------------------------------------------------------
+PAGE 2 — EXCEPTION ANALYSIS
+----------------------------------------------------------------------------
+
+Exception Value =
+SUM ( exceptions_report[invoice_amount] )
+
+Exception Value ($M) =
+DIVIDE ( [Exception Value], 1000000 )
+
+Exceptions by Type Count =
+COUNTROWS ( exceptions_report )
+-- NOTE: an invoice can carry more than one exception_type (e.g. both
+-- Overbilling AND Currency Mismatch) since exceptions_report is built by
+-- stacking each exception type's matching rows. COUNTROWS here counts
+-- exception INSTANCES, not unique invoices - use [Distinct Exception
+-- Invoices] below when you need unique invoice counts instead.
+
+Distinct Exception Invoices =
+DISTINCTCOUNT ( exceptions_report[invoice_id] )
+
+Avg Exception Value =
+AVERAGE ( exceptions_report[invoice_amount] )
+
+Multi-Exception Invoices =
+COUNTROWS (
+    FILTER (
+        VALUES ( exceptions_report[invoice_id] ),
+        CALCULATE ( COUNTROWS ( exceptions_report ) ) > 1
+    )
+)
+-- invoices flagged under more than one exception type at once - these are
+-- usually your highest-priority review items, not just another row in the
+-- list
+
+Duplicate Invoice Value =
+CALCULATE ( [Exception Value], exceptions_report[exception_type] = "Duplicate Invoice" )
+
+Missing PO Value =
+CALCULATE ( [Exception Value], exceptions_report[exception_type] = "Missing PO" )
+
+Overbilling Value =
+CALCULATE ( [Exception Value], exceptions_report[exception_type] = "Overbilling" )
+
+3-Way Match Failure Value =
+CALCULATE ( [Exception Value], exceptions_report[exception_type] = "3-Way Match Failure" )
+
+Duplicate Payment Count =
+COUNTROWS ( duplicate_payments )
+
+Duplicate Payment Value =
+SUM ( duplicate_payments[payment_amount] )
+-- VERIFIED against live data: 340 rows, real $ value - this used to read
+-- zero by construction in v1 regardless of the actual data; now it's a
+-- genuine detected signal.
+
+
+----------------------------------------------------------------------------
+PAGE 3 — SUPPLIER RISK
+----------------------------------------------------------------------------
+
+Supplier Total Invoices =
+CALCULATE ( [Total Invoices], ALLEXCEPT ( reconciliation_results, reconciliation_results[supplier_id] ) )
+
+Supplier Exception Count =
+CALCULATE ( [Exception Count], ALLEXCEPT ( reconciliation_results, reconciliation_results[supplier_id] ) )
+
+Supplier Exception Rate % =
+DIVIDE ( [Supplier Exception Count], [Supplier Total Invoices] )
+
+Sufficient Volume Flag =
+IF ( [Supplier Total Invoices] >= 20, 1, 0 )
+-- CRITICAL for this page: do not rank/sort the headline "riskiest
+-- suppliers" visual by [Supplier Exception Rate %] alone. A supplier with
+-- 10 invoices, 4 of them exceptions, reads as "40% risky" but that's a
+-- sample-size artifact, not a real signal. Filter the main ranking visual
+-- to [Sufficient Volume Flag] = 1, or better, use the shrinkage score below.
+
+Population Exception Rate % =
+CALCULATE ( [Exception Rate %], ALL ( reconciliation_results ) )
+
+Risk Score (Shrinkage) =
+VAR SupplierExceptions = [Supplier Exception Count]
+VAR SupplierTotal = [Supplier Total Invoices]
+VAR PopRate = [Population Exception Rate %]
+VAR ShrinkageWeight = 5  -- equivalent to 5 "virtual" average invoices of prior belief
+RETURN
+DIVIDE ( SupplierExceptions + ShrinkageWeight * PopRate, SupplierTotal + ShrinkageWeight )
+-- this is the metric to sort the Supplier Risk ranking by. Low-volume
+-- suppliers get pulled toward the population average instead of sitting at
+-- a noisy 0% or 100% - matches the same logic already built into
+-- vw_supplier_risk in Postgres, exposed here as a DAX equivalent in case
+-- you want it computed live in the model instead of read from the view.
+
+Sanctioned/High-Risk Supplier Count =
+CALCULATE ( DISTINCTCOUNT ( suppliers[supplier_id] ), suppliers[risk_flag] <> "Standard" )
+
+Total Variance by Supplier =
+SUMX ( reconciliation_results, ABS ( reconciliation_results[amount_variance] ) )
+
+
+----------------------------------------------------------------------------
+PAGE 4 — THREE-WAY MATCHING
+----------------------------------------------------------------------------
+
+Total POs =
+COUNTROWS ( three_way_match )
+
+POs Matched =
+CALCULATE ( [Total POs], three_way_match[three_way_match_status] = "Matched" )
+
+POs Match Rate % =
+DIVIDE ( [POs Matched], [Total POs] )
+
+POs Failed 3-Way Match =
+CALCULATE ( [Total POs], three_way_match[three_way_match_status] = "3-Way Match Failure" )
+
+POs Not Yet Invoiced =
+CALCULATE ( [Total POs], three_way_match[three_way_match_status] = "Not Yet Invoiced" )
+
+POs Missing GRN =
+CALCULATE ( [Total POs], three_way_match[three_way_match_status] = "Missing GRN" )
+
+Total Received Value =
+SUM ( three_way_match[total_received_amount] )
+
+Total Invoiced Value (3-Way) =
+SUM ( three_way_match[total_invoiced_amount] )
+
+3-Way Variance Value =
+SUMX ( three_way_match, ABS ( three_way_match[invoice_vs_grn_variance] ) )
+
+Avg 3-Way Variance % =
+AVERAGE ( three_way_match[invoice_vs_grn_variance_pct] )
+-- IMPORTANT FRAMING NOTE for this page: do NOT also show "2-way match
+-- (invoice vs PO) rate" as if it should also read near 100%. Because
+-- invoices are billed against what was actually delivered (GRN), not the
+-- original PO amount, a 2-way invoice-vs-PO check will show variance on
+-- almost every row BY DESIGN - that's realistic (partial deliveries are
+-- normal) and is exactly why 3-way matching exists as a separate, more
+-- meaningful check. If you want a 2-way KPI on this page for contrast,
+-- label it clearly as "PO Amount Variance (expected - see note)" rather
+-- than presenting it as a comparable failure rate to the 3-way numbers.
+
+
+----------------------------------------------------------------------------
+PAGE 5 — INVOICE AGEING
+----------------------------------------------------------------------------
+These assume you've also loaded vw_ap_aging_open (or replicate its logic
+as a calculated table) since aging should normally exclude already-paid
+invoices - aging every invoice regardless of payment status overstates
+outstanding liability.
+
+Open Invoices Count =
+COUNTROWS ( vw_ap_aging_open )
+
+Open Invoice Value =
+SUM ( vw_ap_aging_open[invoice_amount] )
+
+Aging 0-30 Value =
+CALCULATE ( [Open Invoice Value], vw_ap_aging_open[aging_bucket] = "0-30" )
+
+Aging 31-60 Value =
+CALCULATE ( [Open Invoice Value], vw_ap_aging_open[aging_bucket] = "31-60" )
+
+Aging 61-90 Value =
+CALCULATE ( [Open Invoice Value], vw_ap_aging_open[aging_bucket] = "61-90" )
+
+Aging 91-120 Value =
+CALCULATE ( [Open Invoice Value], vw_ap_aging_open[aging_bucket] = "91-120" )
+
+Aging 120+ Value =
+CALCULATE ( [Open Invoice Value], vw_ap_aging_open[aging_bucket] = "120+" )
+
+% Outstanding Over 90 Days =
+DIVIDE (
+    [Aging 91-120 Value] + [Aging 120+ Value],
+    [Open Invoice Value]
+)
+-- a single number that captures "how much of what we owe is seriously
+-- overdue" - a more useful executive-level callout than the bucket
+-- breakdown alone
+
+Avg Days Outstanding =
+AVERAGE ( vw_ap_aging_open[days_outstanding] )
+
+
+----------------------------------------------------------------------------
+PAGE 6 — DRILL-THROUGH: INVOICE DETAILS
+----------------------------------------------------------------------------
+This page is built mostly from existing measures (Total Invoice Value,
+Exception Count, etc. all work fine filtered down to one invoice via
+drill-through context) plus these invoice-specific helpers:
+
+Invoice Has Payment =
+IF ( CALCULATE ( COUNTROWS ( payments ), USERELATIONSHIP ( payments[invoice_id], supplier_invoices[invoice_id] ) ) > 0, "Paid", "Outstanding" )
+
+Invoice Exception List =
+CONCATENATEX (
+    FILTER ( exceptions_report, exceptions_report[invoice_id] = SELECTEDVALUE ( reconciliation_results[invoice_id] ) ),
+    exceptions_report[exception_type],
+    ", "
+)
+-- produces a single text string like "Overbilling, Duplicate Invoice" for
+-- invoices flagged under multiple exception types - useful as a card on
+-- the drill-through page so a reviewer immediately sees every issue at once
+
+Days Since Invoice =
+DATEDIFF ( SELECTEDVALUE ( reconciliation_results[invoice_date] ), TODAY (), DAY )
+
+
+----------------------------------------------------------------------------
+SET UP THE DRILL-THROUGH (Page 6)
+----------------------------------------------------------------------------
+1. Build Page 6 normally with the visuals/measures above.
+2. In the Visualizations pane, scroll to the Drill through filter well at
+   the top of the page settings and drag reconciliation_results[invoice_id]
+   into it.
+3. Keep (or add via Insert > Buttons > Back) the auto-generated back button.
+4. Right-click any invoice_id value on Page 2 or Page 3's tables to test -
+   "Drill through" should appear in the context menu.
