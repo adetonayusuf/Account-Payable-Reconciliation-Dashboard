@@ -65,6 +65,8 @@ All figures come from the synthetic dataset in this repository, with all filters
 
 The report also has an **Exception Analysis** page (exception value by type, count distribution, monthly trend and duplicate payments).
 
+> **Note on totals:** the dashboard's *Total Exception Value* card ($39.7bn) adds up value per exception line, so an invoice with several exceptions is counted more than once. The distinct value of the 9,933 flagged invoices is $25.9bn.
+
 ## How it works
 
 ```
@@ -136,7 +138,7 @@ Star schema: dimension tables for suppliers, employees, cost centres and exchang
 └── LICENSE
 ```
 
-The Power BI file (`.pbix`) is attached to the repository's **Releases** page because of its size.
+The Power BI file (`.pbix`) is attached to the [**v1.0 release**](https://github.com/adetonayusuf/Account-Payable-Reconciliation-Dashboard/releases/tag/v1.0) because of its size.
 
 ## About
 
